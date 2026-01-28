@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Arqueología Runs</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<style>
+body{
+  margin:0; overflow:hidden;
+  background:linear-gradient(#87CEEB,#5aa9d6);
+  font-family:Arial;
+}
+canvas{display:block}
+#hud{
+  position:absolute; top:10px; left:10px;
+  font-size:22px; z-index:10;
+}
+#overlay{
+  position:absolute; inset:0;
+  display:none; flex-direction:column;
+  align-items:center; justify-content:center;
+  font-size:36px; font-weight:bold;
+  background:rgba(255,255,255,.75);
+  z-index:20; text-align:center;
+}
+#overlay button{
+  margin-top:20px;
+  font-size:22px;
+  padding:10px 24px;
+}
+#mobile{
+  position:absolute; bottom:20px;
+  width:100%; display:flex;
+  justify-content:space-between;
+  padding:0 20px; z-index:15;
+}
+.btn{
+  width:80px; height:80px;
+  border-radius:50%;
+  background:rgba(0,0,0,.35);
+  color:white; font-size:24px;
+  display:flex; align-items:center; justify-content:center;
+}
+</style>
+</head>
+<body>
+
+<div id="hud">🪙 <span id="coinsUI">0</span></div>
+<div id="overlay"></div>
+<div id="mobile">
+  <div class="btn" id="jump">⬆️</div>
+  <div class="btn" id="shoot">🔫</div>
+</div>
+<canvas id="game"></canvas>
+
+<script>
+const canvas=document.getElementById("game");
+const ctx=canvas.getContext("2d");
+function resize(){canvas.width=innerWidth;canvas.height=innerHeight}
+resize(); addEventListener("resize",resize);
+
+const overlay=document.getElementById("overlay");
+const coinsUI=document.getElementById("coinsUI");
+
+/* ===== STATE ===== */
+const RUN=0,BOSS=1,END=2;
+let state=RUN;
+
+/* ===== PLAYER ===== */
+const ground=80, gravity=.9, JUMP=-18;
+const player={
+  x:120,y:0,w:34,h:60,vy:0,
+  immune:false,immuneT:0
+};
+function resetPlayer(){
+  player.y=canvas.height-ground-player.h;
+  player.vy=0;
+}
+resetPlayer();
+
+/* ===== SAVE ===== */
+let totalCoins=+localStorage.getItem("coins")||0;
+coinsUI.textContent=totalCoins;
+let runCoins=0,bossSpawned=false;
+
+/* ===== ENTITIES ===== */
+let excavators=[],coins=[],skulls=[],bullets=[];
+let boss=null;
+let tick=0;
+
+/* ===== INPUT ===== */
+function jump(){
+  if(state===END) return;
+  if(player.vy===0) player.vy=JUMP;
+}
+function shoot(){
+  if(state===BOSS){
+    bullets.push({x:player.x+40,y:player.y+30,v:14});
+  }
+}
+addEventListener("keydown",e=>e.code==="Space"&&jump());
+addEventListener("mousedown",shoot);
+jump.ontouchstart=jump;
+shoot.ontouchstart=shoot;
+document.getElementById("jump").ontouchstart=jump;
+document.getElementById("shoot").ontouchstart=shoot;
+
+/* ===== SPAWN ===== */
+const spawnExc=()=>excavators.push({x:canvas.width,y:canvas.height-ground-50,w:100,h:50});
+const spawnCoin=()=>coins.push({x:canvas.width,y:canvas.height-ground-140-Math.random()*120,r:18});
+const spawnSkull=()=>skulls.push({x:canvas.width,y:canvas.height-ground-150-Math.random()*120,p:0});
+
+/* ===== COLLISION ===== */
+const hit=(a,b)=>a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;
+const circ=(p,c)=>Math.hypot(p.x+p.w/2-c.x,p.y+p.h/2-c.y)<c.r+p.w/2;
+
+/* ===== DRAW PLAYER ===== */
+function drawPlayer(){
+  const x=player.x,y=player.y;
+
+  if(player.immune){
+    ctx.save();
+    ctx.globalAlpha=.6;
+    ctx.fillStyle="#00ffff";
+    ctx.beginPath();
+    ctx.arc(x+player.w/2,y+player.h/2,55,0,Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  ctx.fillStyle="#555";
+  ctx.fillRect(x+4,y+42,10,18);
+  ctx.fillRect(x+20,y+42,10,18);
+
+  ctx.fillStyle="#c0392b";
+  ctx.fillRect(x,y+22,34,26);
+
+  ctx.fillStyle="#8e44ad";
+  ctx.fillRect(x-6,y+24,6,18);
+
+  ctx.fillStyle="#f1c40f";
+  ctx.fillRect(x+4,y,26,22);
+}
+
+/* ===== BOSS ===== */
+function startBoss(){
+  bossSpawned=true;
+  state=BOSS;
+  excavators=[]; coins=[]; skulls=[];
+  overlay.style.display="flex";
+  overlay.innerText="CLICK / TOCA PARA DISPARAR";
+  setTimeout(()=>{
+    overlay.style.display="none";
+    boss={x:canvas.width-260,y:canvas.height-ground-180,w:180,h:180,hp:40,phase:1,t:180,atk:null};
+  },1500);
+}
+
+function bossAttack(){
+  boss.atk=Math.random()<.5?"kick":"bite";
+  boss.t=120;
+  overlay.style.display="flex";
+  overlay.innerText=boss.atk==="kick"?"⚠️ SALTA":"⚠️ NO SALTES";
+  setTimeout(()=>overlay.style.display="none",800);
+}
+
+function resolveBoss(){
+  if(boss.atk==="kick"&&player.vy===0) endGame();
+  if(boss.atk==="bite"&&player.vy!==0) endGame();
+  boss.atk=null;
+  boss.t=boss.phase===2?120:180;
+}
+
+/* ===== LOOP ===== */
+function loop(){
+requestAnimationFrame(loop);
+ctx.clearRect(0,0,canvas.width,canvas.height);
+
+const gy=canvas.height-ground;
+ctx.fillStyle="#8B4513";
+ctx.fillRect(0,gy,canvas.width,ground);
+
+if(state===END){drawPlayer();return;}
+
+player.vy+=gravity;
+player.y+=player.vy;
+if(player.y+player.h>=gy){
+  player.y=gy-player.h;
+  player.vy=0;
+}
+if(player.immune&&--player.immuneT<=0) player.immune=false;
+
+drawPlayer();
+tick++;
+
+if(state===RUN){
+  if(tick%120===0) spawnExc();
+  if(tick%90===0) spawnCoin();
+  if(tick%520===0) spawnSkull();
+
+  excavators.forEach((e,i)=>{
+    e.x-=6;
+    ctx.fillStyle="#f1c40f";
+    ctx.fillRect(e.x,e.y,e.w,e.h);
+    ctx.fillStyle="#333";
+    ctx.fillRect(e.x+70,e.y+10,22,22);
+    if(hit(player,e)&&!player.immune) endGame();
+    if(e.x+e.w<0) excavators.splice(i,1);
+  });
+
+  coins.forEach((c,i)=>{
+    c.x-=6;
+    ctx.fillStyle="gold";
+    ctx.beginPath();ctx.arc(c.x,c.y,c.r,0,Math.PI*2);ctx.fill();
+    if(circ(player,c)){
+      totalCoins++; runCoins++;
+      localStorage.setItem("coins",totalCoins);
+      coinsUI.textContent=totalCoins;
+      coins.splice(i,1);
+      if(runCoins>=15&&!bossSpawned) startBoss();
+    }
+  });
+
+  skulls.forEach((s,i)=>{
+    s.x-=6; s.p+=.1;
+    const y=s.y+Math.sin(s.p)*10;
+    ctx.fillStyle="white";
+    ctx.beginPath();ctx.arc(s.x,y,16,0,Math.PI*2);ctx.fill();
+    if(Math.hypot(player.x-s.x,player.y-y)<40){
+      player.immune=true;
+      player.immuneT=200;
+      skulls.splice(i,1);
+    }
+  });
+}
+
+if(state===BOSS&&boss){
+  if(boss.hp<=20) boss.phase=2;
+
+  ctx.save();
+  if(boss.phase===2) ctx.translate(Math.sin(tick*.4)*6,0);
+  ctx.fillStyle="#2c3e50";
+  ctx.fillRect(boss.x,boss.y,boss.w,boss.h);
+  ctx.restore();
+
+  boss.t--;
+  if(boss.t===60) bossAttack();
+  if(boss.t===0&&boss.atk) resolveBoss();
+
+  bullets.forEach((b,i)=>{
+    b.x+=b.v;
+    ctx.fillStyle="black";
+    ctx.fillRect(b.x,b.y,10,4);
+    if(b.x>boss.x&&b.x<boss.x+boss.w){
+      boss.hp--; bullets.splice(i,1);
+    }
+  });
+
+  if(boss.hp<=0){
+    overlay.style.display="flex";
+    overlay.innerHTML="🏆 VICTORIA<br><button onclick='location.reload()'>Jugar otra vez</button>";
+    state=END;
+  }
+}
+}
+loop();
+
+function endGame(){
+  overlay.style.display="flex";
+  overlay.innerHTML="💀 GAME OVER<br><button onclick='location.reload()'>Jugar de nuevo</button>";
+  state=END;
+}
+</script>
+</body>
+</html>
